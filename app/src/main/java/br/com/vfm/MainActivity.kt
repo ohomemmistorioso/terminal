@@ -4,8 +4,9 @@ import android.app.Activity
 import android.os.Bundle
 import android.content.Intent
 import android.net.Uri
+import android.hardware.usb.UsbManager
+import android.hardware.usb.UsbConstants
 import android.view.Gravity
-import android.view.View
 import android.widget.*
 import androidx.documentfile.provider.DocumentFile
 import java.io.IOException
@@ -17,6 +18,7 @@ class MainActivity : Activity() {
     private var destinationRoot: DocumentFile? = null
     private var selectedFile: DocumentFile? = null
     private lateinit var status: TextView
+    private lateinit var usbInfo: TextView
     private lateinit var list: ListView
     private lateinit var adapter: ArrayAdapter<String>
     private val entries = mutableListOf<DocumentFile>()
@@ -24,6 +26,12 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
+        refreshUsbDevices()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::usbInfo.isInitialized) refreshUsbDevices()
     }
 
     private fun buildUi() {
@@ -33,18 +41,24 @@ class MainActivity : Activity() {
             setBackgroundColor(0xFF101820.toInt())
         }
         val title = TextView(this).apply {
-            text = "VENTOY FILE MANAGER"
+            text = "VENTOY FILE MANAGER 0.2.0"
             textSize = 25f
             setTextColor(0xFFFFFFFF.toInt())
             gravity = Gravity.CENTER_VERTICAL
         }
         status = TextView(this).apply {
-            text = "Escolha a pasta de origem e a pasta de destino."
+            text = "Conecte o pendrive e atualize a detecção USB."
             textSize = 16f
             setTextColor(0xFFB9D4E8.toInt())
-            setPadding(0, 8, 0, 12)
+            setPadding(0, 8, 0, 8)
+        }
+        usbInfo = TextView(this).apply {
+            textSize = 14f
+            setTextColor(0xFF8FE3B0.toInt())
+            setPadding(0, 4, 0, 10)
         }
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(makeButton("Detectar USB") { refreshUsbDevices() })
         actions.addView(makeButton("Selecionar origem") { chooseFolder(requestSource) })
         actions.addView(makeButton("Selecionar destino") { chooseFolder(requestDestination) })
         actions.addView(makeButton("Atualizar lista") { refreshList() })
@@ -81,6 +95,7 @@ class MainActivity : Activity() {
         }
         outer.addView(title)
         outer.addView(status)
+        outer.addView(usbInfo)
         outer.addView(actions)
         outer.addView(fileActions)
         outer.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -95,13 +110,34 @@ class MainActivity : Activity() {
             setOnClickListener { action() }
         }
 
+    private fun refreshUsbDevices() {
+        val manager = getSystemService(USB_SERVICE) as UsbManager
+        val devices = manager.deviceList.values
+        if (devices.isEmpty()) {
+            usbInfo.text = "USB Host: nenhum dispositivo USB enumerado pelo Android."
+            return
+        }
+        val lines = devices.mapIndexed { index, device ->
+            val interfaces = (0 until device.interfaceCount).map { device.getInterface(it) }
+            val massStorage = interfaces.any { it.interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE }
+            val kind = if (massStorage) " • interface de armazenamento USB" else ""
+            "${index + 1}. ${device.deviceName} | VID ${device.vendorId} PID ${device.productId}$kind"
+        }
+        usbInfo.text = "Dispositivos USB detectados: ${devices.size}\n" + lines.joinToString("\n") +
+            "\n\nNota: detectar o hardware não monta nem lê exFAT. Esta tela é apenas diagnóstico."
+    }
+
     private fun chooseFolder(request: Int) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                 Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
-        startActivityForResult(intent, request)
+        try {
+            startActivityForResult(intent, request)
+        } catch (e: Exception) {
+            status.text = "Seletor de pastas indisponível: ${e.message}"
+        }
     }
 
     @Deprecated("Legacy callback retained for broad Android TV compatibility")
@@ -138,8 +174,8 @@ class MainActivity : Activity() {
         try {
             entries.addAll(root.listFiles().sortedWith(compareByDescending<DocumentFile> { it.isDirectory }.thenBy { it.name?.lowercase() ?: "" }))
             adapter.clear()
-            adapter.addAll(entries.map { (if (it.isDirectory) "📁  " else "📄  ") + (it.name ?: "(sem nome)") })
-            status.text = "${entries.size} item(ns) em ${root.name ?: "pasta"} • Toque/clique para selecionar."
+            adapter.addAll(entries.map { (if (it.isDirectory) "PASTA  " else "ARQUIVO  ") + (it.name ?: "(sem nome)") })
+            status.text = "${entries.size} item(ns) em ${root.name ?: "pasta"} • Selecione um arquivo."
         } catch (e: Exception) {
             status.text = "Erro ao listar: ${e.message}"
         }
@@ -153,16 +189,17 @@ class MainActivity : Activity() {
             return
         }
         if (file.isDirectory) {
-            status.text = "Na versão inicial, selecione um arquivo, não uma pasta."
+            status.text = "Na versão 0.2.0, selecione um arquivo, não uma pasta."
             return
         }
+        var output: DocumentFile? = null
         try {
             val name = file.name ?: "arquivo"
             if (dest.findFile(name) != null) {
                 status.text = "Já existe um arquivo com esse nome no destino."
                 return
             }
-            val output = dest.createFile(file.type ?: "application/octet-stream", name)
+            output = dest.createFile(file.type ?: "application/octet-stream", name)
                 ?: throw IOException("Não foi possível criar o arquivo no destino.")
             contentResolver.openInputStream(file.uri).use { input ->
                 if (input == null) throw IOException("Não foi possível ler o arquivo.")
@@ -179,6 +216,7 @@ class MainActivity : Activity() {
             }
             refreshList()
         } catch (e: Exception) {
+            try { output?.delete() } catch (_: Exception) { }
             status.text = "Falha na transferência: ${e.message ?: e.javaClass.simpleName}"
         }
     }
